@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <!-- 外部との通信を、ブラウザの側でも止める。child-src は、worker-src を知らない古い Safari のため -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; child-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; media-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'" />
+    <title>MotoSound Lab バイクの音から回転数と調子を測る</title>
+    <meta name="description" content="スマホで録ったバイクの音や動画から、回転数、気筒、アイドリングの安定、失火の疑い、メカノイズ、音質を測ります。解析はブラウザの中だけで行います。" />
+    <meta name="theme-color" content="#0a0c0f" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <header>
+      <h1>MotoSound Lab</h1>
+      <h2 id="title" hidden></h2>
+      <button id="again" type="button" hidden>別の音を測る</button>
+    </header>
+
+    <main>
+      <p id="trouble" role="alert"></p>
+      <section id="start">
+        <canvas id="rest" role="img" aria-label="回転計"></canvas>
+        <div class="ways">
+          <h2>バイクの音から、回転数とエンジンの調子を測ります</h2>
+          <p>解析はこの端末の中だけで行い、音声や動画を外へ送りません。</p>
+          <div class="actions">
+            <button id="rec" type="button" class="main">録音を始める</button>
+            <button id="open" type="button">動画・音声ファイルを開く</button>
+            <input id="file" type="file" accept="audio/*,video/*,.mp4,.mov,.webm,.wav,.mp3,.m4a" hidden />
+          </div>
+          <dl class="how">
+            <dt>録り方</dt>
+            <dd>風通しのよい屋外で、ギアをニュートラルに。マフラーの斜め後ろ 1 m から、アイドリングを 5&nbsp;秒、続けて 1〜&#8288;2&nbsp;回ふかして戻すまでを録ります（5〜&#8288;20&nbsp;秒）。</dd>
+            <dt>ファイル</dt>
+            <dd>MP4、MOV、WebM、WAV、MP3、M4A の先頭 60&nbsp;秒までを使います。<span class="mouse">この画面へのドロップでも開けます。</span></dd>
+            <dt id="kept-label" hidden>基準</dt>
+            <dd id="kept" hidden></dd>
+          </dl>
+          <h3>合成したエンジン音で試す</h3>
+          <ul id="demos"></ul>
+          <p class="stance">スマホのマイク特性と周りの音の影響を受けるため、車検の騒音値（dB）の判定や、内部故障の確定診断には使えません。音のリズム・安定性・倍音・前回との比較から、調子の傾向を見るセルフチェックです。</p>
+        </div>
+      </section>
+
+      <section id="record" hidden>
+        <p class="clock"><output id="clock" aria-live="off">0.0</output> 秒</p>
+        <p id="cue" role="status"></p>
+        <canvas id="wave" role="img" aria-label="マイクに届いている波形"></canvas>
+        <canvas id="live" role="img" aria-label="マイクに届いている音の高さの分布"></canvas>
+        <div class="actions">
+          <button id="stop" type="button" class="main" disabled>録音を終えて解析する</button>
+          <button id="quit" type="button">やめる</button>
+        </div>
+      </section>
+
+      <section id="busy" hidden>
+        <p id="doing" role="status"></p>
+        <progress id="done" max="1" value="0"></progress>
+        <p id="tip"></p>
+        <button id="halt" type="button">やめる</button>
+      </section>
+
+      <div id="result" hidden>
+        <section class="cockpit" aria-label="計器">
+          <ul id="notes"></ul>
+          <form class="engine">
+            <fieldset id="kinds"><legend>気筒</legend></fieldset>
+            <fieldset id="strokes"><legend>ストローク</legend></fieldset>
+          </form>
+          <div class="left">
+            <div class="stack tach">
+              <canvas id="face" role="img" aria-label="回転計"></canvas>
+              <canvas id="hand" aria-hidden="true"></canvas>
+            </div>
+            <div class="transport">
+              <button id="play" type="button" class="main" aria-label="再生"><svg viewBox="0 0 24 24" aria-hidden="true"><path /></svg></button>
+              <output id="time" aria-live="off"></output>
+              <fieldset id="slots" hidden><legend>聞く音</legend></fieldset>
+            </div>
+            <p id="formula"></p>
+          </div>
+          <div id="chart" class="stack chart" role="slider" tabindex="0" aria-label="再生位置" aria-valuemin="0">
+            <canvas id="curve" aria-hidden="true"></canvas>
+            <canvas id="playhead" aria-hidden="true"></canvas>
+          </div>
+          <div class="right">
+            <canvas id="crank" role="img" aria-label="クランク 1&nbsp;サイクルの中で爆発が起きた角度"></canvas>
+            <canvas id="scope" role="img" aria-label="再生位置の波形"></canvas>
+          </div>
+          <details id="match">
+            <summary>車両の回転計と合わないとき</summary>
+            <p>同じ間隔の爆発は、回転が倍でも半分でも同じように聞こえます。車両の回転計にいちばん近い値を選んでください。</p>
+            <form><fieldset id="octaves"><legend></legend></fieldset></form>
+          </details>
+        </section>
+
+        <section class="sheet">
+          <h2>健康診断</h2>
+          <p class="stance">スマホのマイク特性と周りの音の影響を受けるため、車検の騒音値（dB）の判定や、内部故障の確定診断には使えません。音のリズム・安定性・倍音・前回との比較から、調子の傾向を見るセルフチェックです。</p>
+          <ul id="checks"></ul>
+        </section>
+
+        <section class="tone">
+          <h2>音質</h2>
+          <div>
+            <p id="voice"></p>
+            <ul id="bands"></ul>
+          </div>
+          <canvas id="spectrum" role="img" aria-label="録音全体の平均スペクトル"></canvas>
+        </section>
+
+        <section id="versus">
+          <h2>Before / After</h2>
+          <div id="empty">
+            <p id="promise"></p>
+            <button id="keep" type="button">現在の結果を基準（Before）として保存</button>
+            <button id="next" type="button">比べる音を測る</button>
+          </div>
+          <div id="duel">
+            <p id="names"></p>
+            <ul id="summary"></ul>
+            <div class="listen">
+              <button id="hear-base" type="button"><i class="key steel"></i>Before を聞く</button>
+              <button id="hear-now" type="button"><i class="key amber"></i>After を聞く</button>
+            </div>
+            <canvas id="duel-rpm" role="img" aria-label="回転数の重ね描き"></canvas>
+            <canvas id="duel-spectrum" role="img" aria-label="平均スペクトルの重ね描き"></canvas>
+            <div id="tables"></div>
+            <div class="actions">
+              <button id="replace" type="button">現在の結果を基準（Before）として保存</button>
+              <button id="forget" type="button">基準を消す</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>診断カルテ</h2>
+          <label for="bike">車名（書かなくてもかまいません）</label>
+          <input id="bike" type="text" maxlength="24" autocomplete="off" />
+          <canvas id="karte" width="1600" height="900" role="img" aria-label="診断カルテの画像"></canvas>
+          <div class="actions">
+            <button id="save" type="button" class="main">画像（PNG）を保存</button>
+            <button id="share" type="button" hidden>共有する</button>
+          </div>
+        </section>
+
+        <details class="method">
+          <summary>測り方と限界</summary>
+          <dl>
+            <dt>回転数</dt>
+            <dd>爆発のくり返しを 0.02&nbsp;秒ごとに探し、1&nbsp;秒あたりの爆発の数から計算します。4&nbsp;ストロークは「爆発数 × 120 ÷ 気筒数」、2&nbsp;ストロークは「爆発数 × 60 ÷ 気筒数」です。周期を追えなかった所は、0.4&nbsp;秒までなら前後の回転から補い、それより長ければ空けます。</dd>
+            <dt>気筒の推定</dt>
+            <dd>爆発の間隔の並びと、回転を上げたときの倍音の並びから見分けます。等間隔でない 3・4&nbsp;気筒（T&nbsp;プレーン、クロスプレーン、180°クランクの 90°V4）も探します。等間隔に爆発するエンジンどうしは、音だけでは決めきれないことがあります。実車の録音 21&nbsp;本では 16&nbsp;本で当たりました。違っていたら選び直してください。</dd>
+            <dt>ストローク</dt>
+            <dd>推定しません。はじめは 4&nbsp;ストロークとして計算します。2&nbsp;ストロークの車両では、「2スト」と実際の気筒の両方を選んでください。</dd>
+            <dt>気筒を選び直したとき</dt>
+            <dd>ふつうは、1&nbsp;秒あたりの爆発の数をそのままに、選んだ気筒数で割り直します。ただし、間隔のそろわない 2&nbsp;気筒は 2&nbsp;発がひとかたまりに聞こえるので、単気筒や別の 2&nbsp;気筒との間では、爆発の数を倍や半分に数え直すことがあります。</dd>
+            <dt>クランク円</dt>
+            <dd>1&nbsp;周がクランクの 1&nbsp;サイクル（4&nbsp;ストロークは 720°、2&nbsp;ストロークは 360°）で、外側の輪ほど新しい爆発です。印は、爆発 1&nbsp;発ごとに実際に測った角度です。そろっていれば放射状の列に、乱れているとばらけて見えます。1&nbsp;発ずつ分けられない速い回転（等間隔の 4&nbsp;気筒なら 2,300 rpm より上）の印は、ゆっくり回っている所で測った角度に置きます。赤い枠は抜け、まんなかの数字は爆発の間隔です。</dd>
+            <dt>抜け（失火の疑い）</dt>
+            <dd>ふかしていない所で、音の高さを 4&nbsp;つに分けたうち 3&nbsp;つ以上で、同時に音が消えるか大きく弱まった爆発を数えます。隣の爆発と音が重なっている録音では、抜けても見つけられないことが多いので、「0&nbsp;発」ではなく「—」と出します（実車の 4&nbsp;気筒の録音 5&nbsp;本は、どれもそうでした）。1&nbsp;気筒がまったく爆発していない音は、気筒の少ないエンジンと同じに聞こえます。実際の気筒と、車両の回転計に合う回転数を選ぶと、抜けとして出やすくなります（3&nbsp;気筒では、合う回転数を選べないことがあります）。</dd>
+            <dt>高周波メカノイズ</dt>
+            <dd>2,000〜8,000 Hz の強さを、排気音（30〜800 Hz）と比べます。尖度は音の尖りぐあいで、雑音なら 3、金属を叩く音では大きくなります。</dd>
+            <dt>破裂音（アフターファイヤーの疑い）</dt>
+            <dd>回転が落ちていく間に、前後の爆発より 4 dB 以上大きく、高い音まで含む短い音を数えます。吹け上がりと回転落ちの速さは、アクセルの開け方で変わるので、点数に入れません。</dd>
+            <dt>Before / After</dt>
+            <dd>同じ場所、同じスマホの位置、同じふかし方で録った音どうしを比べてください。何も変えずに録り直しただけでも点数は動くので、8&nbsp;点より小さい差は、改善とも悪化とも言いません。響く場所では、それより大きく動くことがあります。音質の割合は、ふかす回数や高さでも変わります。</dd>
+            <dt>うまく測れない音</dt>
+            <dd>人の声や音楽、ほかの車両の音が重なった録音、一定の速さで走り続けた録音（回転数が倍や半分になることがあります）、0.3&nbsp;秒ほどの短いふかし。壁に囲まれたガレージでは、破裂音が響きに埋もれ、あっても見つからないことがあります。360°クランクの V4（RVF など）は、「4気筒」を選ぶと、健康でも抜けと出ます。声や音楽だけの録音を、エンジンと読み違えることもあります。</dd>
+            <dt>書体</dt>
+            <dd>数字と欧文に B612&nbsp;を使っています（<a href="./B612-LICENSE.txt">SIL Open Font License</a>）。</dd>
+          </dl>
+        </details>
+      </div>
+    </main>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

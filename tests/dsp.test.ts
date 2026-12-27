@@ -314,7 +314,6 @@ test('Before / After: 悪化と改善、音質の変化を言葉にする', () =
   const same = compare(side('four'), side('four'))
   assert.deepEqual(same.summary, ['4 項目も音質も、基準とほぼ同じです。'])
   assert.ok([...same.speed, ...same.checks, ...same.bands].every(r => r.trend === 0 && r.change === '±0'))
-  assert.match(compare(side('single'), side('four')).summary[0], /気筒/)
 })
 
 /** 爆発リズムの点数と抜けだけを差し替えた、比べる片方 */

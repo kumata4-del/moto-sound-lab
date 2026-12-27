@@ -166,7 +166,8 @@ function renderAll(): void {
   const { analysis, report } = now
   cockpit.show(now, rival())
   const doubt = analysis.guesses[0]?.p < 0.6 ? ['音だけでは気筒を決めきれません。実際の気筒数を選んでください。'] : []
-  $('notes').replaceChildren(...[...report.notes, ...doubt].map(textContent => el('li', { textContent })))
+  // 判定を保留した理由は、ほかの注意に埋もれさせない（音割れの注意はいつも先頭）
+  $('notes').replaceChildren(...[...report.notes, ...doubt].map((textContent, i) => el('li', { textContent, className: !i && analysis.clipping === 'heavy' ? 'warn' : '' })))
   renderEngine()
   renderChecks(report.checks)
   renderTone(analysis, report.voice)
@@ -194,6 +195,8 @@ function renderEngine(): void {
   const one = heard()
   if (!one) return
   const { analysis, engine, octave, report } = one
+  // 判定を保留した音で気筒が選ばれていると、推定した結果に見える
+  document.querySelector<HTMLElement>('.engine')!.hidden = analysis.clipping === 'heavy'
   const kinds = ENGINES.map(({ kind, name }) => {
     const [label, detail = ''] = name.split(/[（）]/)
     const p = analysis.guesses.find(g => g.kind === kind)?.p
@@ -232,9 +235,12 @@ function renderVersus(): void {
   if (!now) return
   const before = rival()
   const same = base?.clip === now.clip
+  // 録り直せない基準を、比べられない音で残させない
+  const crushed = now.analysis.clipping === 'heavy'
   $('empty').hidden = !!before
   $('duel').hidden = !before
-  $('keep').hidden = same || !!stored
+  $('keep').hidden = same || !!stored || crushed
+  $('replace').hidden = crushed
   $('next').hidden = !same
   if (before) {
     $('names').textContent = `Before は「${before.title}」、After は「${now.title}」です。`
@@ -244,7 +250,9 @@ function renderVersus(): void {
     ? 'この結果を基準（Before）にしました。整備やマフラー交換のあとに、同じ場所で、スマホの位置とふかし方をそろえて録った音を測ると、ここに重ねて比べます。基準はこのブラウザの中だけに残ります。iPhone や Mac の Safari では、このページを 7\u00a0日開かないと消えることがあります。'
     : stored
       ? '保存してある基準を解析しています。'
-      : 'いまの結果を基準に残しておくと、整備やマフラー交換のあとに録った音と、回転数・音質・4\u00a0項目の診断を重ねて比べられます。'
+      : crushed
+        ? '音割れがひどいので、この結果は基準（Before）にできません。マフラーから離れて録り直すと、基準に残せます。'
+        : 'いまの結果を基準に残しておくと、整備やマフラー交換のあとに録った音と、回転数・音質・4\u00a0項目の診断を重ねて比べられます。'
 }
 
 async function keep(): Promise<void> {

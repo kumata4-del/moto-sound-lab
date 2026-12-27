@@ -101,7 +101,7 @@ export function mountCockpit(player: Player, onslot: () => void) {
     const { cylinders } = ENGINES.find(e => e.kind === kind)!
     const fire = valueAt(report.fire, report.hop, at)
     timeText.textContent = `${at.toFixed(1)} / ${analysis.duration.toFixed(1)} 秒`
-    formula.textContent = fire ? `爆発 ${fire.toFixed(1)} 回/秒 × ${stroke === 4 ? 120 : 60} ÷ ${cylinders} 気筒 = ${rpmText(rpm)} rpm` : 'ここでは爆発の周期を追えていません。'
+    formula.textContent = fire ? `爆発 ${fire.toFixed(1)} 回/秒 × ${stroke === 4 ? 120 : 60} ÷ ${cylinders} 気筒 = ${rpmText(rpm)} rpm` : analysis.clipping === 'heavy' ? '音割れがひどいので、回転数の判定を保留しています。' : 'ここでは爆発の周期を追えていません。'
     slider.ariaValueNow = at.toFixed(1)
     slider.ariaValueText = `${at.toFixed(1)} 秒、${rpm ? `${rpmText(rpm)} rpm` : '回転数は不明'}`
     if (player.playing || !settled) kick()

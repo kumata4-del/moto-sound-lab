@@ -3,6 +3,7 @@ import contextlib
 import ctypes
 import functools
 import http.server
+import os
 import pathlib
 import threading
 from ctypes import wintypes
@@ -10,7 +11,8 @@ from ctypes import wintypes
 from playwright.sync_api import sync_playwright
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-LOCK = ROOT.parent / ".chrome_webgl.lock"
+# 別の worktree から動かしても同じロックを取り合うよう、ROOT からたどらずに決め打ちする
+LOCK = pathlib.Path(os.environ.get("CHROME_LOCK") or r"C:\Users\kumat\orca\projects\.chrome_webgl.lock")
 VIEWS = {"pc": (1440, 900), "tate": (390, 844), "yoko": (844, 390)}
 
 

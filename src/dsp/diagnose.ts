@@ -45,9 +45,17 @@ export function diagnose(a: Analysis, engine: Engine, octave = 0): Report {
   const fall = big && rpm[big.to]! < 0.8 * big.top ? speed(rpm, big.peak, big.to, pulse.hop) : null
   // どのふかしも半分まで戻る前に録音が終わっていれば、破裂音が無かったとは言えない
   const landed = revs.some(r => rpm[r.to]! < (r.top + rpm[r.from]!) / 2)
+  const checks = [
+    idleCheck(idle, calm, pulse.hop),
+    rhythmCheck(calmStrikes, at.length, beat?.scatter(seconds(from), seconds(to)) ?? null, distinct),
+    mechCheck(a, heard),
+    revCheck(rise, fall, landed, pulse.clipped > CLIPPED, pulse.bangs),
+  ]
+  const crushed = a.clipping === 'heavy'
 
   return {
     engine,
+    octave,
     hop: pulse.hop,
     rpm,
     fire,
@@ -58,13 +66,8 @@ export function diagnose(a: Analysis, engine: Engine, octave = 0): Report {
     gaps: (beat?.at ?? []).map((p, j, all) => ((all[j + 1] ?? 1) - p) * (engine.stroke === 4 ? 720 : 360)),
     strikes,
     bangs: pulse.bangs,
-    checks: [
-      idleCheck(idle, calm, pulse.hop),
-      rhythmCheck(calmStrikes, at.length, beat?.scatter(seconds(from), seconds(to)) ?? null, distinct),
-      mechCheck(a, heard),
-      revCheck(rise, fall, landed, pulse.clipped > CLIPPED, pulse.bangs),
-    ],
-    voice: voiceOf(a.bands),
+    checks: crushed ? checks.map(({ id, name }) => ({ ...none(id, name, '音割れがひどいので保留しました。マフラーから離れて録り直してください。'), grade: 'hold' })) : checks,
+    voice: crushed ? { name: '判定保留', note: '音割れすると、もとの音に無い高さの音が増えます。マフラーから離れて録り直してください。' } : voiceOf(a.bands),
     notes: pulse.notes,
   }
 }
@@ -141,7 +144,7 @@ function scale(v: number, points: [number, number][]): number {
   const [[x0, y0], [x1, y1]] = [points[i - 1]!, points[i]!]
   return y0 + ((y1 - y0) * (v - x0)) / (x1 - x0)
 }
-const gradeOf = (score: number): Grade => (score >= 75 ? 'good' : score >= 50 ? 'watch' : 'check')
+const gradeOf = (score: number): Exclude<Grade, 'none' | 'hold'> => (score >= 75 ? 'good' : score >= 50 ? 'watch' : 'check')
 const round = (v: number) => Math.round(clamp(v, 0, 100))
 const n0 = (v: number) => String(Math.round(v)).replace(/\B(?=(\d{3})+$)/g, ',')
 
@@ -167,7 +170,6 @@ function idleCheck(idle: Report['idle'], calm: number[], hop: number): Check {
     good: '回転はほぼ一定です。',
     watch: '回転が少し揺れています。暖機後にもう一度録り、同じなら吸気やアイドル調整の点検候補です。',
     check: wave ? '回転が周期的に上下しています（ハンチング）。二次空気の吸い込み、スロットルまわりの汚れ、燃調のずれでよく出る症状です。' : '回転が大きく揺れています。暖機後に録り直しても同じなら、吸気・燃料・点火の点検をすすめます。',
-    none: '',
   }[grade]
   return { id: 'idle', name, grade, score, facts, comment }
 }
@@ -216,7 +218,7 @@ function rhythmCheck(strikes: Strike[], cylinders: number, scatter: number | nul
   const doubt = distinct || (missed.length && grade === 'check') ? '' : `1 発ずつの音が重なっているので、${missed.length ? '抜けはもっと多いかもしれません。' : '抜けの有無は分かりません。マフラーに近づけて録ると、分かることがあります。'}`
   const comment = grade !== 'good' && lost > ragged
     ? `${n0(strikes.length)} 発のうち ${missed.length} 発が抜けています（失火の疑い）。${cause}`
-    : { good: `${missed.length && distinct ? '抜けはわずかです。' : ''}${scatter === null ? '間隔のばらつきは測れませんでした。' : '爆発の間隔がそろっています。'}`, watch: '爆発の間隔に少しむらがあります。暖機後にもう一度録って比べてください。', check: '爆発の間隔が大きくばらついています。点火や燃料の点検をすすめます。', none: '' }[grade]
+    : { good: `${missed.length && distinct ? '抜けはわずかです。' : ''}${scatter === null ? '間隔のばらつきは測れませんでした。' : '爆発の間隔がそろっています。'}`, watch: '爆発の間隔に少しむらがあります。暖機後にもう一度録って比べてください。', check: '爆発の間隔が大きくばらついています。点火や燃料の点検をすすめます。' }[grade]
   return {
     id: 'rhythm',
     name,

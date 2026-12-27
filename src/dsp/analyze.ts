@@ -7,6 +7,8 @@ import { HOP, track, type Step, type Track } from './track.ts'
 export class UnreadableSound extends Error {}
 
 const SHORTEST = 1.5
+/** 波の頭がつぶれた標本がこの割合を超えたら、判定を保留する。23% あたりから気筒と回転数を取り違え始める。割れていない音は、強いリミッターを通しても 8% まで */
+const CRUSHED = 0.12
 
 export function analyze(clip: Clip, step: Step = () => {}): Analysis {
   const duration = clip.pcm.length / clip.rate
@@ -32,8 +34,11 @@ export function analyze(clip: Clip, step: Step = () => {}): Analysis {
   const voiced = hz.filter(v => v > 0)
   // 電源のうなりのように高さがまったく揺れない音は、エンジンではない（どんなに安定した実車でも 1% は揺れる）
   const hum = deviation(voiced) < 0.0015 * mean(voiced)
+  // 高さの揺れない音は、割れていなくても波の頭が平らに近い
+  const crushed = !hum && flattened(pcm, clip.rate, hz) > CRUSHED
+  const clipping = crushed ? 'heavy' : hot / pcm.length > 0.0005 ? 'some' : 'none'
   // 合わせて 1.5 秒も追えなければ、エンジンの音とはみなさない
-  const found = voiced.length * HOP >= 1.5 && !hum
+  const found = voiced.length * HOP >= 1.5 && !hum && !crushed
   if (!found) hz.fill(0)
   const steady = calmest(hz)
   // 指紋は 800 周期も重ねれば落ち着く。長い録音を全部重ねても、時間がかかるだけで変わらない
@@ -53,9 +58,10 @@ export function analyze(clip: Clip, step: Step = () => {}): Analysis {
   const low = frames(bandpass(top, rate, 30, 800), rate, hz.length)
   const high = frames(bandpass(top, rate, 2000, 8000), rate, hz.length)
   const notes: string[] = []
-  if (hot / pcm.length > 0.0005) notes.push('音割れしています。録音の音量を下げるか、マフラーから離れて録り直すと、音質、高周波、破裂音を正しく測れます。')
+  if (crushed) notes.push('音割れがひどいので、回転数、気筒、診断、音質の判定を保留しました。マフラーからもっと離れるか、録音の音量を下げて、録り直してください。')
+  if (clipping === 'some') notes.push('音割れしています。録音の音量を下げるか、マフラーから離れて録り直すと、音質、高周波、破裂音を正しく測れます。')
   if (peak < 0.02) notes.push('録音の音がとても小さいので、数値が周りの音に左右されています。')
-  if (!found) notes.push(hum && voiced.length ? '高さがまったく変わらない音です。電源のうなりなど、エンジン以外の音とみなしました。' : 'エンジンの爆発らしい周期を見つけられませんでした。マフラーの近くで、周りの音が少ないときに録ってください。')
+  if (!found && !crushed) notes.push(hum && voiced.length ? '高さがまったく変わらない音です。電源のうなりなど、エンジン以外の音とみなしました。' : 'エンジンの爆発らしい周期を見つけられませんでした。マフラーの近くで、周りの音が少ないときに録ってください。')
   if (found && voiced.length < 0.75 * hz.length) notes.push(`爆発の周期を追えたのは録音の ${Math.round((100 * voiced.length) / hz.length)}% です。追えなかった所はグラフが途切れます。`)
   if (revs.length < all.length) notes.push('回転を上げた所の一部で、頂点の回転を追えませんでした。ふかして戻すまでを、マフラーに近づけて録ると測れることがあります。')
   const pulse: Pulse = {
@@ -72,7 +78,16 @@ export function analyze(clip: Clip, step: Step = () => {}): Analysis {
     clipped: hot / pcm.length,
     notes,
   }
-  return { duration, guesses: guess(ranked), ...picture(top, rate, done => step(0.7 + 0.3 * done)), pulse }
+  return { duration, guesses: guess(ranked), ...picture(top, rate, done => step(0.7 + 0.3 * done)), clipping, pulse }
+}
+
+/** 波の頭がつぶれた標本の割合。大きいほうから 1% にあたる波を基準に、その 9 割を超えた標本を数える。±1 や最大値と比べると、割れたあとに音量を下げた音や、圧縮のゆがみと突発音で見落とす */
+function flattened(pcm: Float32Array, rate: number, hz: Float32Array): number {
+  // 音の無い所で薄まらないよう、周期を追えた所で数える（無ければ全体）。割合を見るだけなので間引く
+  const lost = hz.every(v => !v)
+  const size = pcm.filter((_, i) => i % 8 === 0 && (lost || hz[Math.floor(i / (HOP * rate))]! > 0)).map(Math.abs)
+  const top = 0.9 * quantile(size, 0.99)
+  return size.filter(v => v > top).length / size.length
 }
 
 /** 選択肢ごとの確からしさ。候補の点は対数なので、指数に戻して足す */

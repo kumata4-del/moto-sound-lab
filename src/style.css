@@ -273,6 +273,12 @@ progress::-moz-progress-bar {
 #notes:empty {
   display: none;
 }
+.warn {
+  margin-bottom: 8px;
+  padding: 10px 16px;
+  border: 1px solid var(--amber);
+  font-weight: 700;
+}
 .engine {
   grid-area: engine;
   display: grid;
@@ -416,7 +422,7 @@ progress::-moz-progress-bar {
 }
 #checks li {
   display: grid;
-  grid-template: 'name grade gauge facts comment' / 160px 76px 280px minmax(0, 1.15fr) minmax(0, 1fr);
+  grid-template: 'name grade gauge facts comment' / 160px 84px 280px minmax(0, 1.15fr) minmax(0, 1fr);
   gap: 8px 32px;
   align-items: center;
   padding: 18px 0;
@@ -435,6 +441,7 @@ progress::-moz-progress-bar {
 }
 .grade {
   grid-area: grade;
+  white-space: nowrap;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -670,7 +677,7 @@ td small {
     gap: 12px 16px;
   }
   #checks li {
-    grid-template: 'name grade gauge facts' '. . comment comment' / 160px 76px minmax(0, 1fr) minmax(0, 1.3fr);
+    grid-template: 'name grade gauge facts' '. . comment comment' / 160px 84px minmax(0, 1fr) minmax(0, 1.3fr);
   }
   #tables {
     grid-template-columns: minmax(0, 1fr);

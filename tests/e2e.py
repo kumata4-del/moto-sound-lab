@@ -2,16 +2,17 @@
 
 共有ロックは画角ごとに取り直し、ほかの案件が間に入れるようにする。画像を置くフォルダを渡すと、目で見るための画面と PNG を残す。
 """
+import base64
 import json
+import os
 import pathlib
 import re
-import struct
 import subprocess
 import sys
 import tempfile
 import time
 
-from chrome import VIEWS, chrome, open_page, site
+from chrome import LOCK, VIEWS, chrome, open_page, site
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SHOTS = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else None
@@ -66,7 +67,10 @@ SYNTH = """
 import { writeFileSync } from 'node:fs'
 import { synthesize } from './src/synth/engine.ts'
 const [path, spec] = process.argv.slice(1)
-const { pcm, rate } = synthesize(JSON.parse(spec))
+const { gain = 1, ...engine } = JSON.parse(spec)
+const { pcm: clean, rate } = synthesize(engine)
+// 16 ビットの WAV にするときに ±1 を超えた分が切れて、音割れになる
+const pcm = clean.map(v => gain * v)
 const b = Buffer.alloc(44 + 2 * pcm.length)
 b.write('RIFF'); b.writeUInt32LE(36 + 2 * pcm.length, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16)
 b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(2 * rate, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34)
@@ -79,6 +83,18 @@ writeFileSync(path, b)
 def wav(path: pathlib.Path, **spec) -> pathlib.Path:
     subprocess.run(["node", "--input-type=module", "-e", SYNTH, str(path), json.dumps(spec)], cwd=ROOT, check=True)
     return path
+
+
+def lock_everywhere(folder: pathlib.Path):
+    """どの worktree から動かしても、同じ共有ロックを指すか"""
+    away = folder / "workspaces" / "moto" / "tests"
+    away.mkdir(parents=True)
+    (away / "chrome.py").write_bytes((ROOT / "tests" / "chrome.py").read_bytes())
+    env = {k: v for k, v in os.environ.items() if k != "CHROME_LOCK"}
+    lock = lambda **more: subprocess.run([sys.executable, "-B", "-c", "import chrome; print(chrome.LOCK)"], cwd=away, env=env | more, check=True, capture_output=True, text=True).stdout.strip()
+    check(lock() == r"C:\Users\kumat\orca\projects\.chrome_webgl.lock", f"別の場所から動かしても共有ロックを指す {lock()}")
+    check(lock(CHROME_LOCK=r"D:\other.lock") == r"D:\other.lock", "CHROME_LOCK で変えられる")
+    print("  この回のロック", LOCK)
 
 
 failures: list[str] = []
@@ -262,8 +278,12 @@ def versus(b: Bench, url: str):
     page.locator("#kinds label:has([value=four])").click()
     b.until("document.getElementById('formula').textContent.includes('÷ 4 気筒')")
     check(peaks()[1] == after and peaks()[0] != before, f"Before の気筒だけを選び直せる {before} → {peaks()[0]}、After {after}")
+    warning = page.locator("#summary .warn")
+    check("気筒の選択が違う" in warning.inner_text() and table().count("比較不可") == 6, f"気筒が違えば比べない: {warning.inner_text()!r}")
+    b.tidy("気筒が違う比較")
     page.locator("#kinds label:has([value=single])").click()
     b.until("document.getElementById('formula').textContent.includes('÷ 1 気筒')")
+    check(not warning.count() and "比較不可" not in table() and "改善" in table(), "気筒をそろえると、また比べる")
     page.locator("#hear-now").click()
     page.wait_for_timeout(300)
     check(page.locator("#hear-now").get_attribute("aria-pressed") == "true", "After に切り替わる")
@@ -275,6 +295,110 @@ def versus(b: Bench, url: str):
     page.reload()
     page.wait_for_timeout(500)
     check(page.locator("#kept").is_hidden(), "消した基準は、開き直しても戻らない")
+
+
+def halved(b: Bench):
+    """同じ音どうしで After だけ倍率を 1/2 にしても、改善と言わないか"""
+    print(f" {b.view} 倍率の違う比較")
+    page = b.page
+    name = "アイドリング不整脈と軽度失火"
+    b.demo(name)
+    page.locator("#keep").click()
+    page.locator("#next").click()
+    b.demo(name)
+    page.wait_for_selector("#duel:not([hidden])", timeout=90_000)
+    b.pause()
+    table = page.locator("#tables").inner_text
+    warning = page.locator("#summary .warn")
+    check(not warning.count() and table().count("±0") == 12, "同じ設定なら、差は ±0")
+    page.locator("#match summary").click()
+
+    def half():
+        page.locator('#octaves label:has([value="-1"])').click()
+        b.until("document.querySelector('#octaves :checked').value === '-1'")
+        page.wait_for_timeout(300)
+
+    half()
+    text = table()
+    check("倍率の選択が違う" in warning.inner_text(), f"倍率が違うと知らせる: {warning.inner_text()!r}")
+    check(text.count("比較不可") == 6 and not re.search("改善|悪化", text) and re.search(r"爆発リズム均一性\s+—\s+—\s+比較不可", text), "倍率が違えば、改善とも悪化とも言わず、点数も並べない")
+    b.tidy("倍率が違う比較")
+    if SHOTS:
+        page.locator("#versus").screenshot(path=SHOTS / f"{b.view}-halved.png")
+    page.locator('#slots label:has([value="base"])').click()
+    page.wait_for_timeout(300)
+    b.pause()
+    half()
+    check(not warning.count() and table().count("±0") == 12, "倍率をそろえると、また比べる")
+    page.locator("#forget").click()
+
+
+# カルテの、音割れの注意を書く帯に、その枠の色があるか
+STAMP = """async src => {
+  const image = new Image()
+  image.src = src
+  await image.decode()
+  const canvas = Object.assign(document.createElement('canvas'), { width: image.width, height: image.height })
+  const ctx = canvas.getContext('2d')
+  ctx.drawImage(image, 0, 0)
+  const { data } = ctx.getImageData(520, 124, 1024, 54)
+  let amber = 0
+  for (let i = 0; i < data.length; i += 4) amber += data[i] === 249 && data[i + 1] === 115 && data[i + 2] === 22
+  return { size: [image.width, image.height], amber }
+}"""
+
+
+def karte(b: Bench, folder: pathlib.Path, name: str) -> int:
+    """カルテを保存し、書き出された PNG の注意の帯にある枠の色の画素を数える"""
+    with b.page.expect_download() as download:
+        b.page.locator("#save").click()
+    png = folder / f"{name}.png"
+    download.value.save_as(png)
+    if SHOTS:
+        (SHOTS / f"{b.view}-{name}.png").write_bytes(png.read_bytes())
+    found = b.page.evaluate(STAMP, "data:image/png;base64," + base64.b64encode(png.read_bytes()).decode())
+    check(found["size"] == [1600, 900], f"カルテは 1600×900 {found['size']}")
+    return found["amber"]
+
+
+def clipped(b: Bench, light: pathlib.Path, heavy: pathlib.Path, folder: pathlib.Path):
+    print(f" {b.view} 音割れ")
+    page = b.page
+    page.locator("#file").set_input_files(str(light))
+    b.until(f"document.getElementById('title').textContent === '{light.name}' && !document.getElementById('result').hidden", 90)
+    check(b.kind() == "triple" and "音割れしています" in page.locator("#notes").inner_text(), "軽い音割れは、注意を添えて測る")
+    b.seek(0.3)
+    near(b.rpm(), 1150, 0.03, "軽い音割れのアイドリング")
+    check(page.locator("#checks li", has_text="良好").count() == 3, "軽い音割れでは、破裂音のほかの 3 項目は良好のまま")
+    page.locator("#bike").fill("")
+    check(karte(b, folder, "karte-light") > 1000, "軽い音割れの注意が PNG にある")
+
+    page.locator("#keep").click()
+    page.locator("#file").set_input_files(str(heavy))
+    b.until(f"document.getElementById('title').textContent === '{heavy.name}' && !document.getElementById('result').hidden", 90)
+    warning = page.locator("#notes .warn")
+    check("音割れがひどい" in warning.inner_text() and "録り直し" in warning.inner_text() and warning.is_visible(), f"重度の音割れ: {warning.inner_text()!r}")
+    check(page.locator("#checks li", has_text="判定保留").count() == 4 and not re.search("良好|様子見|要点検", page.locator("#checks").inner_text()), "4 項目とも判定保留")
+    check(page.evaluate("Math.max(...[...document.querySelectorAll('.grade')].map(e => e.offsetHeight))") < 40, "「判定保留」が 1 行に収まる")
+    check(page.locator(".engine").is_hidden() and page.locator("#match").is_hidden(), "気筒の推定を見せない")
+    b.seek(0.3)
+    check(b.rpm() == 0 and "保留" in page.locator("#formula").inner_text(), "回転数を出さない")
+    check(page.locator("#bands b").all_inner_texts() == ["—"] * 4 and "判定保留" in page.locator("#voice").inner_text(), "音質も保留")
+    b.tidy("重度の音割れの画面")
+    b.shot("clipped", full=True)
+    page.wait_for_selector("#duel:not([hidden])", timeout=90_000)
+    text = page.locator("#tables").inner_text()
+    check("After の録音は音割れがひどく" in page.locator("#summary .warn").inner_text() and text.count("比較不可") == 12 and not re.search("改善|悪化", text), "軽い音割れの Before とも比べない")
+    check(page.locator("#replace").is_hidden(), "基準を、比べられない音で上書きさせない")
+    b.tidy("重度の音割れとの比較")
+    if SHOTS:
+        page.locator("#versus").screenshot(path=SHOTS / f"{b.view}-versus-heavy.png")
+    page.locator("#forget").click()
+    check(page.locator("#keep").is_hidden() and "基準（Before）にできません" in page.locator("#promise").inner_text(), "比べられない音を基準にさせない")
+    b.shot("clipped-alone", full=True)
+    check(karte(b, folder, "karte-heavy") > 1000, "重度の音割れの注意が PNG にある")
+    page.locator("#bike").fill("CB <b>400</b> SUPER FOUR")
+    check(karte(b, folder, "karte-heavy-named") > 1000, "車名を入れても、注意が PNG にある")
 
 
 def upload(b: Bench, file: pathlib.Path, folder: pathlib.Path):
@@ -290,14 +414,7 @@ def upload(b: Bench, file: pathlib.Path, folder: pathlib.Path):
     b.tidy("測り方と限界")
     b.shot("method", full=True)
     page.locator("#bike").fill("CB <b>400</b> SUPER FOUR")
-    with page.expect_download() as download:
-        page.locator("#save").click()
-    png = folder / "karte.png"
-    download.value.save_as(png)
-    head = png.read_bytes()[:24]
-    check(head[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", head[16:]) == (1600, 900), "カルテは 1600×900 の PNG")
-    if SHOTS:
-        (SHOTS / f"{b.view}-karte.png").write_bytes(png.read_bytes())
+    check(karte(b, folder, "karte") == 0, "割れていない録音の PNG には、注意が無い")
     # 結果を見ている所へ開けないファイルを落としても、結果は消えない
     page.locator("#file").set_input_files({"name": "memo.wav", "mimeType": "audio/wav", "buffer": b"not a sound"})
     b.until("document.getElementById('trouble').textContent.includes('開けませんでした')")
@@ -350,7 +467,8 @@ def main():
         SHOTS.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as temp:
         folder = pathlib.Path(temp)
-        triple = wav(folder / "triple.wav", angles=[0, 240, 480], idle=1150, peak=8000, seed=6)
+        lock_everywhere(folder)
+        triple, light, heavy = [wav(folder / f"{name}.wav", angles=[0, 240, 480], idle=1150, peak=8000, seed=6, gain=gain) for name, gain in [("triple", 1), ("light", 6), ("heavy", 35)]]
         # にせのマイク。ずっとアイドリングの 4 気筒
         mic = wav(folder / "mic.wav", angles=[0, 180, 360, 540], idle=1300, peak=6000, seed=8, seconds=20, revs=[])
         flags = ["--autoplay-policy=no-user-gesture-required", "--use-fake-device-for-media-stream", f"--use-file-for-fake-audio-capture={mic}"]
@@ -362,6 +480,8 @@ def main():
                 all_demos(b)
                 switch(b)
                 versus(b, url)
+                halved(b)
+                clipped(b, light, heavy, folder)
                 upload(b, triple, folder)
                 check(not trouble, f"例外・コンソールの警告・外部通信なし {trouble or ''}")
                 page.context.close()

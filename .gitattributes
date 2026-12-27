@@ -1,0 +1,3 @@
+# どの環境でも改行を LF にそろえる。core.autocrlf で CRLF になると、そのまま書き出す Worklet の中身が変わり、docs/ のファイル名まで変わる
+* text=auto eol=lf
+*.woff2 binary

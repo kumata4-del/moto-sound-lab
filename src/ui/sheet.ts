@@ -1,4 +1,4 @@
-import { BANDS, compare, lineUp, type Row } from '../compare.ts'
+import { BANDS, compare, lineUp, shares, type Row } from '../compare.ts'
 import { GRADE_NAME } from '../types.ts'
 import type { Analysis, Check, Report } from '../types.ts'
 import type { Take } from './cockpit.ts'
@@ -44,8 +44,8 @@ export function renderTone(analysis: Analysis, voice: Report['voice']): void {
   $('voice').replaceChildren(el('b', { textContent: voice.name }), voice.note)
   $('bands').replaceChildren(
     ...BANDS.map(({ name, range }, i) => {
-      const share = 100 * analysis.bands[i]
-      return el('li', {}, el('span', { textContent: name }), el('div', { className: 'bar' }, at(share, 'width')), el('b', { textContent: `${Math.round(share)}%` }), el('small', { textContent: range }))
+      const share = shares(analysis)?.[i]
+      return el('li', {}, el('span', { textContent: name }), el('div', { className: 'bar' }, at(share ?? 0, 'width')), el('b', { textContent: share === undefined ? '—' : `${Math.round(share)}%` }), el('small', { textContent: range }))
     }),
   )
 }
@@ -94,8 +94,8 @@ function table(title: string, rows: Row[]): HTMLTableElement {
 
 export function renderDuel(before: Take, after: Take): void {
   pair = { before, after }
-  const { summary, speed, checks, bands } = compare(before, after)
-  $('summary').replaceChildren(...summary.map(textContent => el('li', { textContent })))
+  const { warning, summary, speed, checks, bands } = compare(before, after)
+  $('summary').replaceChildren(...(warning ? [el('li', { className: 'warn', textContent: warning })] : []), ...summary.map(textContent => el('li', { textContent })))
   $('tables').replaceChildren(table('回転', speed), table('健康診断', checks), table('音質', bands))
   for (const redraw of plates) redraw()
 }

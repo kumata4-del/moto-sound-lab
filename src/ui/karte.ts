@@ -1,4 +1,4 @@
-import { BANDS } from '../compare.ts'
+import { BANDS, shares } from '../compare.ts'
 import { ENGINES, GRADE_NAME } from '../types.ts'
 import type { Grade } from '../types.ts'
 import type { Take } from './cockpit.ts'
@@ -15,7 +15,7 @@ const MIDDLE = 520
 
 /** 状態の印。色が見分けられなくても、形で分かるようにする */
 function mark(ctx: Ctx, x: number, y: number, r: number, grade: Grade): void {
-  ctx.fillStyle = { good: GREEN, watch: AMBER, check: RED, none: DIM }[grade]
+  ctx.fillStyle = { good: GREEN, watch: AMBER, check: RED, none: DIM, hold: DIM }[grade]
   ctx.beginPath()
   if (grade === 'good') ctx.arc(x, y, r, 0, 2 * Math.PI)
   else if (grade === 'watch') for (const [dx, dy] of [[0, -r], [r, r], [-r, r]]) ctx.lineTo(x + dx, y + dy)
@@ -37,18 +37,31 @@ function gauge(ctx: Ctx, x: number, y: number, w: number, score: number): void {
   ctx.fill()
 }
 
+/** 画像だけが人に渡っても、数値の当てにならない録音だと分かるようにする */
+const CLIPPING = { none: '', some: '音割れしています。音質、高周波、破裂音の値は正確ではありません。', heavy: '音割れがひどいため判定を保留しました。マフラーから離れて録り直してください。' }
+
 /** X に載せたときに見やすい 1600×900 の 1 枚。stance は、使えない用途の断り書き */
 export function drawKarte(ctx: Ctx, { analysis, report }: Take, bike: string, at: Date, stance: string[]): void {
   ctx.fillStyle = CARBON
   ctx.fillRect(0, 0, WIDE, HIGH)
 
-  const engine = analysis.guesses.length ? `${ENGINES.find(e => e.kind === report.engine.kind)!.name} ${report.engine.stroke}ストローク` : 'エンジンの爆発を聞き取れませんでした'
+  const engine = analysis.clipping === 'heavy' ? '音割れのため判定保留' : analysis.guesses.length ? `${ENGINES.find(e => e.kind === report.engine.kind)!.name} ${report.engine.stroke}ストローク` : 'エンジンの爆発を聞き取れませんでした'
   const title = bike.trim() || engine
   ctx.font = font(56, 700)
   write(ctx, title, LEFT, 84, Math.min(56, (56 * 1000) / ctx.measureText(title).width), INK, 'left', 700)
   if (bike.trim()) write(ctx, engine, LEFT, 140, 26, INK, 'left')
   write(ctx, 'MotoSound Lab 診断カルテ', RIGHT, 70, 26, INK, 'right')
   write(ctx, at.toLocaleDateString('ja-JP', { dateStyle: 'long' }), RIGHT, 108, 22, DIM, 'right')
+  const warning = CLIPPING[analysis.clipping]
+  if (warning) {
+    ctx.font = font(22, 700)
+    const w = ctx.measureText(warning).width + 60
+    ctx.strokeStyle = AMBER
+    ctx.lineWidth = 2
+    ctx.strokeRect(RIGHT - w, 130, w, 42)
+    mark(ctx, RIGHT - w + 24, 151, 9, 'watch')
+    write(ctx, warning, RIGHT - 16, 151, 22, INK, 'right', 700)
+  }
 
   // 回転計。針と窓は最高回転。ふかしが無ければアイドリング
   const { idle, peak } = report
@@ -73,22 +86,23 @@ export function drawKarte(ctx: Ctx, { analysis, report }: Take, bike: string, at
     const shown = [...new Set([facts[0], id === 'rev' ? facts.at(-1) : facts[1]])].filter(f => f !== undefined)
     write(ctx, shown.map(f => `${f.label} ${f.value}`).join('　'), MIDDLE, y + 72, 20, DIM, 'left')
     if (score !== null) {
-      gauge(ctx, 1080, y + 54, 240, score)
-      write(ctx, String(score), 1416, y + 46, 44, INK, 'right', 700)
+      gauge(ctx, 1080, y + 54, 212, score)
+      write(ctx, String(score), 1388, y + 46, 44, INK, 'right', 700)
     }
-    mark(ctx, 1440, y + 47, 9, grade)
-    write(ctx, GRADE_NAME[grade], 1460, y + 46, 26, INK, 'left')
+    mark(ctx, 1412, y + 47, 9, grade)
+    write(ctx, GRADE_NAME[grade], 1432, y + 46, 26, INK, 'left')
   })
 
   write(ctx, report.voice.name, MIDDLE, 610, 28, INK, 'left', 700)
   BANDS.forEach(({ name }, i) => {
     const y = 656 + 42 * i
+    const share = shares(analysis)?.[i]
     write(ctx, name, MIDDLE, y, 22, INK, 'left')
     ctx.fillStyle = PANEL
     ctx.fillRect(MIDDLE + 84, y - 9, 250, 18)
     ctx.fillStyle = AMBER
-    ctx.fillRect(MIDDLE + 84, y - 9, 250 * analysis.bands[i], 18)
-    write(ctx, `${Math.round(100 * analysis.bands[i])}%`, MIDDLE + 406, y, 24, INK, 'right', 700)
+    ctx.fillRect(MIDDLE + 84, y - 9, 2.5 * (share ?? 0), 18)
+    write(ctx, share === undefined ? '—' : `${Math.round(share)}%`, MIDDLE + 406, y, 24, INK, 'right', 700)
   })
 
   // 目盛りの文字を大きく見せるため、1.6 倍に広げて描く

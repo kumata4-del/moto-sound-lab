@@ -42,6 +42,8 @@ export interface Analysis {
   spectrum: Float32Array
   /** 重低音 20–120、中低音 120–400、中高音 400–2,000、高音 2,000–8,000 Hz のエネルギー比。合計 1 */
   bands: [number, number, number, number]
+  /** 音割れの強さ。heavy は判定を保留した録音で、guesses は空、回転数はすべて 0 になる */
+  clipping: 'none' | 'some' | 'heavy'
   pulse: Pulse
 }
 
@@ -86,8 +88,8 @@ export interface Strike {
   miss: boolean
 }
 
-export type Grade = 'good' | 'watch' | 'check' | 'none'
-export const GRADE_NAME: Record<Grade, string> = { good: '良好', watch: '様子見', check: '要点検', none: '測定なし' }
+export type Grade = 'good' | 'watch' | 'check' | 'none' | 'hold'
+export const GRADE_NAME: Record<Grade, string> = { good: '良好', watch: '様子見', check: '要点検', none: '測定なし', hold: '判定保留' }
 
 /** 健康診断の 1 項目 */
 export interface Check {
@@ -106,6 +108,8 @@ export interface Check {
 /** 気筒数とストロークを決めたあとの読み取り。すべて実測から計算する */
 export interface Report {
   engine: Engine
+  /** 回転計と合わないときの手動の倍率（2 の octave 乗） */
+  octave: number
   /** rpm の 1 要素の長さ（秒） */
   hop: number
   /** 回転数の時系列。0 は爆発の周期を追えなかった所 */

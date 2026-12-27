@@ -85,6 +85,11 @@ def wav(path: pathlib.Path, **spec) -> pathlib.Path:
     return path
 
 
+def ffmpeg(source: pathlib.Path, target: pathlib.Path, *how: str) -> pathlib.Path:
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(source), *how, str(target)], check=True)
+    return target
+
+
 def lock_everywhere(folder: pathlib.Path):
     """どの worktree から動かしても、同じ共有ロックを指すか"""
     away = folder / "workspaces" / "moto" / "tests"
@@ -134,6 +139,10 @@ class Bench:
 
     def wait_result(self):
         self.page.wait_for_selector("#result:not([hidden])", timeout=90_000)
+
+    def open(self, file: pathlib.Path):
+        self.page.locator("#file").set_input_files(str(file))
+        self.until(f"document.getElementById('title').textContent === '{file.name}' && !document.getElementById('result').hidden", 90)
 
     def demo(self, name: str):
         self.page.locator("#demos button", has_text=re.compile("^" + re.escape(name))).click()
@@ -364,8 +373,7 @@ def karte(b: Bench, folder: pathlib.Path, name: str) -> int:
 def clipped(b: Bench, light: pathlib.Path, heavy: pathlib.Path, folder: pathlib.Path):
     print(f" {b.view} 音割れ")
     page = b.page
-    page.locator("#file").set_input_files(str(light))
-    b.until(f"document.getElementById('title').textContent === '{light.name}' && !document.getElementById('result').hidden", 90)
+    b.open(light)
     check(b.kind() == "triple" and "音割れしています" in page.locator("#notes").inner_text(), "軽い音割れは、注意を添えて測る")
     b.seek(0.3)
     near(b.rpm(), 1150, 0.03, "軽い音割れのアイドリング")
@@ -374,8 +382,7 @@ def clipped(b: Bench, light: pathlib.Path, heavy: pathlib.Path, folder: pathlib.
     check(karte(b, folder, "karte-light") > 1000, "軽い音割れの注意が PNG にある")
 
     page.locator("#keep").click()
-    page.locator("#file").set_input_files(str(heavy))
-    b.until(f"document.getElementById('title').textContent === '{heavy.name}' && !document.getElementById('result').hidden", 90)
+    b.open(heavy)
     warning = page.locator("#notes .warn")
     check("音割れがひどい" in warning.inner_text() and "録り直し" in warning.inner_text() and warning.is_visible(), f"重度の音割れ: {warning.inner_text()!r}")
     check(page.locator("#checks li", has_text="判定保留").count() == 4 and not re.search("良好|様子見|要点検", page.locator("#checks").inner_text()), "4 項目とも判定保留")
@@ -399,6 +406,27 @@ def clipped(b: Bench, light: pathlib.Path, heavy: pathlib.Path, folder: pathlib.
     check(karte(b, folder, "karte-heavy") > 1000, "重度の音割れの注意が PNG にある")
     page.locator("#bike").fill("CB <b>400</b> SUPER FOUR")
     check(karte(b, folder, "karte-heavy-named") > 1000, "車名を入れても、注意が PNG にある")
+
+
+def squeezed(b: Bench, plain: list[pathlib.Path], crushed: list[pathlib.Path], folder: pathlib.Path):
+    """割れたあとに音量を下げ、低いビットレートで圧縮した録音も止めるか。割れていない録音は、圧縮しても止めないか"""
+    print(f" {b.view} 圧縮した録音")
+    page = b.page
+    page.locator("#bike").fill("")
+    for file in plain:
+        b.open(file)
+        check(b.kind() == "triple" and "音割れ" not in page.locator("#notes").inner_text() and page.locator("#keep").is_visible(), f"{file.name}: 割れていなければ、圧縮しても測る")
+        check(page.locator("#checks li", has_text="良好").count() == 4, f"{file.name}: 4 項目とも良好のまま")
+        check(karte(b, folder, "karte-" + file.name.replace(".", "-")) == 0, f"{file.name}: PNG に注意が無い")
+    for file in crushed:
+        b.open(file)
+        warning = page.locator("#notes .warn")
+        check(warning.count() == 1 and warning.is_visible() and "音割れがひどい" in warning.inner_text(), f"{file.name}: 音割れの警告が出る")
+        check(page.locator("#checks li", has_text="判定保留").count() == 4 and page.locator(".engine").is_hidden(), f"{file.name}: 気筒も診断も保留する")
+        check(page.locator("#keep").is_hidden() and page.locator("#replace").is_hidden() and "基準（Before）にできません" in page.locator("#promise").inner_text(), f"{file.name}: 基準に保存させない")
+        check(karte(b, folder, "karte-" + file.name.replace(".", "-")) > 1000, f"{file.name}: PNG に注意がある")
+        b.tidy(f"{file.name} の画面")
+    b.shot("crushed", full=True)
 
 
 def upload(b: Bench, file: pathlib.Path, folder: pathlib.Path):
@@ -469,6 +497,10 @@ def main():
         folder = pathlib.Path(temp)
         lock_everywhere(folder)
         triple, light, heavy = [wav(folder / f"{name}.wav", angles=[0, 240, 480], idle=1150, peak=8000, seed=6, gain=gain) for name, gain in [("triple", 1), ("light", 6), ("heavy", 35)]]
+        # ひどく割れたあとに音量を下げ、頭が ±1 に届かなくなった録音を、低いビットレートで圧縮する
+        loud = ffmpeg(triple, folder / "loud.wav", "-af", "volume=35", "-c:a", "pcm_s16le")
+        quiet = ffmpeg(loud, folder / "quiet.wav", "-af", "volume=0.12", "-c:a", "pcm_s16le")
+        plain, crushed = [[ffmpeg(source, folder / f"{word}-{name}", "-b:a", name[:3]) for name in ("48k.mp3", "64k.mp3", "48k.m4a")] for word, source in (("plain", triple), ("crushed", quiet))]
         # にせのマイク。ずっとアイドリングの 4 気筒
         mic = wav(folder / "mic.wav", angles=[0, 180, 360, 540], idle=1300, peak=6000, seed=8, seconds=20, revs=[])
         flags = ["--autoplay-policy=no-user-gesture-required", "--use-fake-device-for-media-stream", f"--use-file-for-fake-audio-capture={mic}"]
@@ -482,6 +514,7 @@ def main():
                 versus(b, url)
                 halved(b)
                 clipped(b, light, heavy, folder)
+                squeezed(b, plain, crushed, folder)
                 upload(b, triple, folder)
                 check(not trouble, f"例外・コンソールの警告・外部通信なし {trouble or ''}")
                 page.context.close()

@@ -20,7 +20,7 @@ npm install
 npm run dev      # 開発
 npm test         # 単体テスト（Node 24 以上）
 npm run build    # docs/ に書き出す
-python tests/e2e.py [画像を置くフォルダ]   # docs/ を実 Chrome で通す（Windows、Playwright）
+python tests/e2e.py [画像を置くフォルダ]   # docs/ を実 Chrome で通す（Windows、Playwright、ffmpeg）
 ```
 
 `docs/` は相対パスだけでできているので、GitHub Pages の「main ブランチの /docs」にそのまま置けます。

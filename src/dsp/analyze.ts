@@ -7,8 +7,10 @@ import { HOP, track, type Step, type Track } from './track.ts'
 export class UnreadableSound extends Error {}
 
 const SHORTEST = 1.5
-/** 波の頭がつぶれた標本がこの割合を超えたら、判定を保留する。23% あたりから気筒と回転数を取り違え始める。割れていない音は、強いリミッターを通しても 8% まで */
+/** 波の頭がつぶれた標本がこの割合を超えたら、判定を保留する。18% あたりから気筒と回転数を取り違え始める */
 const CRUSHED = 0.12
+/** 大きいほうの山に、標本のこれだけが集まっていれば、頭がつぶれている。割れていない音では、同じ形がずっと続く合成音で 5%、実車で 0.1% まで（強くこもらせた合成音では、まれに超える）。上げると、割れた実車の見落としが増える */
+const HILL = 0.06
 
 export function analyze(clip: Clip, step: Step = () => {}): Analysis {
   const duration = clip.pcm.length / clip.rate
@@ -81,13 +83,35 @@ export function analyze(clip: Clip, step: Step = () => {}): Analysis {
   return { duration, guesses: guess(ranked), ...picture(top, rate, done => step(0.7 + 0.3 * done)), clipping, pulse }
 }
 
-/** 波の頭がつぶれた標本の割合。大きいほうから 1% にあたる波を基準に、その 9 割を超えた標本を数える。±1 や最大値と比べると、割れたあとに音量を下げた音や、圧縮のゆがみと突発音で見落とす */
+/**
+ * 波の頭がつぶれた標本の割合。つぶれていなければ 0。
+ * 割れていない音では、大きい標本ほど少ない。頭をつぶすと、上限に標本が集まって山ができる。
+ * 山は、あとで音量を下げても、低いビットレートの圧縮で平らな頭がさざ波になっても残る。
+ */
 function flattened(pcm: Float32Array, rate: number, hz: Float32Array): number {
   // 音の無い所で薄まらないよう、周期を追えた所で数える（無ければ全体）。割合を見るだけなので間引く
   const lost = hz.every(v => !v)
   const size = pcm.filter((_, i) => i % 8 === 0 && (lost || hz[Math.floor(i / (HOP * rate))]! > 0)).map(Math.abs)
-  const top = 0.9 * quantile(size, 0.99)
-  return size.filter(v => v > top).length / size.length
+  // 98 パーセンタイルの 20 分の 1 を 1 段とする。突発音が入っても、段の幅は変わらない
+  const unit = quantile(size, 0.98) / 20
+  const count = new Float64Array(26)
+  for (const v of size) if (v < 26 * unit) count[Math.floor(v / unit)]!++
+  let valley = 0
+  let hill = 0
+  let highest = 0
+  let edge = 0
+  count.forEach((n, i) => {
+    if (n < count[valley]!) valley = i
+    // 同じ形の波が続く音では、割れていなくても、もっと小さいほうに山ができる
+    if (i < 14) return
+    const rise = n - count[valley]!
+    hill += rise
+    if (rise <= highest) return
+    highest = rise
+    edge = (valley + i + 1) / 2
+  })
+  // 谷と頂上の中ほどから上を、つぶれた頭とみなす
+  return hill > HILL * size.length ? size.filter(v => v / unit >= edge).length / size.length : 0
 }
 
 /** 選択肢ごとの確からしさ。候補の点は対数なので、指数に戻して足す */

@@ -64,7 +64,11 @@ test('重度の音割れでは、気筒も回転数も診断も出さずに保�
   assert.equal(whole.guesses[0].kind, 'triple')
   // 割れたあとに音量を下げて圧縮すると、頭は振り切れの手前にあり、ところどころ 3 割ほど飛び出す。突発音が 1 つ入ることもある
   const spiky = clean.map((v, i) => 0.6 * Math.max(-1, Math.min(1, 35 * v)) * (i % 5000 ? 1 : 1.3))
-  for (const analysis of [heavy, loud(35, 0.5), analyze({ name: '', rate, pcm: spiky })]) {
+  // 低いビットレートの圧縮では、平らだった頭がさざ波になって、つぶれた高さの上下へ 1 割ほど散る
+  let seed = 1
+  const dice = () => (seed = (seed * 48271) % 2147483647) / 2147483647 - 0.5
+  const rippled = clean.map(v => 0.12 * (Math.max(-1, Math.min(1, 35 * v)) + 0.2 * (dice() + dice() + dice())))
+  for (const analysis of [heavy, loud(35, 0.5), ...[spiky, rippled].map(pcm => analyze({ name: '', rate, pcm }))]) {
     assert.equal(analysis.clipping, 'heavy')
     assert.deepEqual(analysis.guesses, [])
     for (const { kind } of ENGINES) {
@@ -78,6 +82,23 @@ test('重度の音割れでは、気筒も回転数も診断も出さずに保�
       assert.equal(report.notes.length, 1)
       assert.match(report.notes[0], /音割れがひどい.*離れる.*録り直して/)
     }
+  }
+})
+
+test('音割れの割合が 8% なら測り、20% なら保留する。あとで音量を下げても変わらない', () => {
+  const { pcm } = synthesize(DEMOS.find(d => d.id === 'vtwin')!.spec)
+  const size = pcm.map(Math.abs).sort()
+  const cut = (share: number) => {
+    const limit = size[Math.floor((1 - share) * size.length)]!
+    return analyze({ name: '', rate, pcm: pcm.map(v => 0.5 * Math.max(-1, Math.min(1, v / limit))) })
+  }
+  assert.deepEqual([cut(0.08).clipping, cut(0.08).guesses[0]?.kind, cut(0.2).clipping], ['none', 'vtwin', 'heavy'])
+})
+
+test('同じ形の波が続くアイドリングだけの録音を、音割れと間違えない', () => {
+  for (const [angles, idle] of [[[0], 1800], [[0, 240, 480], 900], [[0, 240, 480], 2500], [[0, 180, 360, 540], 1300], [[0, 180, 360, 540], 2500]] as const) {
+    const { pcm } = synthesize({ angles: [...angles], idle, peak: 8000, seed: 2, seconds: 5, revs: [] })
+    assert.equal(analyze({ name: '', rate, pcm }).clipping, 'none', `${angles.length} 気筒 ${idle} rpm`)
   }
 })
 
